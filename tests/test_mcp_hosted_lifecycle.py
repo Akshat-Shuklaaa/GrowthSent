@@ -42,6 +42,49 @@ def test_hosted_dns_names_require_scoped_project_and_exact_host(tmp_path):
     for origin in (APP+'/',APP+'/path','http://localhost:3000'):
         with pytest.raises(ValueError):settings(tmp_path,url,origin)
 
+
+def test_next_mixed_static_group_and_ignored_dynamic_routes(tmp_path):
+    from growthsent_mcp.scanner import scan
+
+    repo = tmp_path / 'next_mixed'
+    (repo / 'app').mkdir(parents=True)
+    (repo / 'app/layout.tsx').write_text('export default function Root({children}) { return <html><body>{children}</body></html> }')
+    # Static route + nested route group route (included)
+    for rel in (
+        'app/bugs/page.tsx',
+        'app/(marketing)/billing/page.tsx',
+        'app/settings/privacy/page.tsx',
+    ):
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('export default function Page(){}')
+    # Dynamic, catch-all, private, parallel, and API segments (ignored)
+    for rel in (
+        'app/[tenant]/billing/page.tsx',
+        'app/[...slug]/page.tsx',
+        'app/_internal/bugs/page.tsx',
+        'app/@modal/privacy/page.tsx',
+        'app/api/billing/page.tsx',
+    ):
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('export default function Ignored(){}')
+
+    first = scan(repo)
+    second = scan(repo)
+    assert first == second
+    assert first['framework'] == 'next-app'
+    assert first['spaces'] == ['general', 'bugs', 'billing', 'privacy']
+    assert first['rules'] == [
+        {'prefix': '/settings/privacy', 'space': 'privacy'},
+        {'prefix': '/billing', 'space': 'billing'},
+        {'prefix': '/bugs', 'space': 'bugs'},
+        {'prefix': '/', 'space': 'general'},
+    ]
+    evidence = set(first['evidence'])
+    assert 'app/(marketing)/billing/page.tsx' in evidence
+    assert all('[tenant]' not in e and '[...slug]' not in e and '_internal' not in e and '@modal' not in e and '/api/' not in e for e in evidence)
+
 def test_only_exact_hosted_fallback_can_be_approved(tmp_path,monkeypatch):
     url='https://www.growthsent.com/p/'+PID;cfg=settings(tmp_path,url)
     data={'project':PID,'app_origin':APP,'support_origin':None,'support_page_url':url+'/full/'}
