@@ -279,7 +279,15 @@ document.addEventListener('click',async e=>{
   case 'copy-grant':case 'copy-mcp':case 'copy':{const cfg=el.dataset.act==='copy-mcp',grant=el.dataset.act==='copy-grant',i=document.getElementById(grant?'install-grant-value':cfg?'mcp-config-text':'install-url');if(!i)break;const b=epoch;try{await navigator.clipboard.writeText(i.value);if(b===epoch)notify(grant?'One-use grant copied. Keep it private.':cfg?'MCP configuration copied.':'Project install URL copied.')}catch{if(b===epoch){if(grant)i.type='text';i.focus();i.select();notify('Text selected. Use your device’s Copy command.')}}break}
  }
 });
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&drawer&&!document.querySelector('dialog[open]'))root.querySelector('.close-nav')?.click();if(e.key==='/'&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)&&!document.querySelector('dialog[open]')){const s=document.getElementById('search');if(s){e.preventDefault();s.focus()}}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&drawer&&!document.querySelector('dialog[open]'))root.querySelector('.close-nav')?.click();if(e.key==='/')focusSearch(e)});
+function focusSearch(e){
+ if(e.defaultPrevented||e.ctrlKey||e.altKey||e.metaKey||document.querySelector('dialog[open]'))return;
+ const active=document.activeElement;
+ if(active?.isContentEditable||active?.closest?.('input,textarea,select,dialog'))return;
+ // Mail renders #mq and Support Desk renders #search. A hidden field has no client rects.
+ const field=['mq','search'].map(id=>document.getElementById(id)).find(el=>el?.getClientRects().length);
+ if(field){e.preventDefault();field.focus()}
+}
 document.querySelector('.skip').addEventListener('click',e=>{e.preventDefault();const m=document.getElementById('main');if(m){m.tabIndex=-1;m.focus()}});
 window.addEventListener('hashchange',()=>{navigate();window.scrollTo(0,0)});
 window.addEventListener('pageshow',e=>{if(e.persisted)navigate()});
