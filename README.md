@@ -50,16 +50,18 @@ The separately operated [GrowthSent hosted app](https://www.growthsent.com/) org
 
 <div align="center">
 
-<img src="docs/assets/workflow.gif" alt="GrowthSent workflow: project selection, customer support widget, founder response and project mail inbox" width="100%" />
+<img src="docs/assets/product-walkthrough.gif" alt="GrowthSent dashboard walkthrough: Projects, Mail inbox and thread briefing, Support Desk and ticket workflow, Send overview and templates, Workspace and security" width="100%" />
 
-<sub>Illustrative workflow using a disposable local workspace and fictional data. No real email is sent.</sub>
+<sub>Hosted-interface walkthrough captured from a disposable local instance of the released dashboard, using fictional records. No live email, customer data, or third-party services are used.</sub>
 
 </div>
 
-1. **Open a project** — a separate support desk and mailbox for each product.
-2. **Collect a request** — a customer submits a billing question through the private widget.
-3. **Reply from the desk** — the founder sees the thread and replies to the visitor.
-4. **Manage mail** — the project mailbox displays and organizes local test messages.
+1. **Projects & Mail** — separate product workspaces, project inboxes, message reader and thread briefing.
+2. **Support Desk** — customer conversations, replies and ticket workflows.
+3. **Send** — domain, template and audience setup in a delivery-disabled sandbox.
+4. **Workspace** — project mailboxes, domains, access and security inventory.
+
+[View the original local-checkout workflow demo](docs/assets/workflow.gif).
 
 ## Quickstart
 
