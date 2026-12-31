@@ -11,6 +11,7 @@ const document={...tag,title:'',addEventListener:(type,fn)=>{if(type==='change')
 const location={origin,hash:'#home'},history={replaceState(a,b,h){location.hash=h}};
 async function via(p,o={}){const r=await fetch(origin+p,{...o,headers:{...o.headers,origin,connection:'close',...(cookie?{cookie}:{})}});const set=r.headers.get('set-cookie');if(set)cookie=set.split(';')[0];return r}
 const sandbox={document,URL,URLSearchParams,location,history,window:tag,console,setTimeout,clearTimeout,crypto:webcrypto,confirm:()=>true,matchMedia:()=>({matches:false}),FormData:class{constructor(f){this.data=f.values}get(n){return this.data[n]??null}},fetch:via};
+sandbox.TextDecoder=TextDecoder;
 const run=src=>vm.runInContext(src,ctx),ctx=vm.createContext(sandbox);
 for(const name of ['data.js','mail.js','app.js']){const r=await via('/'+name);assert.equal(r.status,200);vm.runInContext(await r.text(),ctx,{filename:name})}
 const form=(id,values,extra={})=>{const error={textContent:''};return {id,values,dataset:{},isConnected:true,elements:{files:{files:[]}},error,reset(){},closest(){return tag},querySelector(q){return q==='.form-err'?error:{...tag}},querySelectorAll(){return []},...extra}};
@@ -47,6 +48,15 @@ if(process.env.GROWTHSENT_TEST_PRO_MAIL==='1'){
  const own='owner@studio.test',alias='bugs@studio.test',external='guest@fixture.test';
  await nav(url+'organize');assert.match(html,/Mail tools/);await check(form('mail-tool-edit',{name:'QA Guest',email:external},{dataset:{kind:'contacts',key:''}}));
  assert.match(html,/QA Guest/);await check(form('mail-contact-search',{q:'QA Guest'}));assert.match(html,/guest@fixture.test/);
+ const csv=new Blob(['name,email\nExisting,guest@fixture.test\n"<QA>, Guest",new@fixture.test\nBad,broken']);
+ const preview=()=>check(form('mail-contact-preview',{csv}));
+ await preview();assert.match(html,/1 of 3 ready/);assert.match(html,/Duplicate/);assert.match(html,/Invalid/);
+ assert.match(html,/&lt;QA&gt;/);assert.doesNotMatch(html,/<QA>/);
+ await act('cancel-import');assert.doesNotMatch(html,/Confirm import/);
+ await preview();assert.match(html,/1 of 3 ready/);
+ await check(form('mail-contact-import',{}));assert.match(html,/Added 1 of 1 confirmed contacts/);
+ assert.equal(run('mail.tools.contacts.length'),2);
+ await preview();assert.doesNotMatch(html,/Confirm import/);await act('cancel-import');
  await act('',{toolTab:'templates'});await check(form('mail-tool-edit',{name:'Grant follow-up',subject:'Clarification',body:'Here are the details.'},{dataset:{kind:'templates',key:''}}));assert.match(html,/Grant follow-up/);
  await act('',{toolTab:'signatures'});await check(form('mail-tool-edit',{address:alias,text:'Best, Studio'},{dataset:{kind:'signatures',key:''}}));assert.match(html,/Best, Studio/);
  await act('',{toolTab:'labels'});await check(form('mail-tool-edit',{name:'Grants'},{dataset:{kind:'labels',key:''}}));const lid=run('mail.tools.labels[0].id');assert.match(html,/Grants/);

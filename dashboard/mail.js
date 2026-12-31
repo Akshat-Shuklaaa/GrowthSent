@@ -96,6 +96,48 @@ function mailStorageCard(){
  const s=mail.storage;if(!s||!Number.isFinite(s.used_bytes)||!(s.limit_bytes>0))return '';
  return '<section class="setup-card mail-storage"><h2>Project storage</h2><label for="mail-quota">'+esc(formatBytes(s.used_bytes))+' of '+esc(formatBytes(s.limit_bytes))+' used</label><progress id="mail-quota" max="'+esc(s.limit_bytes)+'" value="'+esc(Math.min(s.used_bytes,s.limit_bytes))+'"></progress>'+(Number.isFinite(s.queued_bytes)&&s.queued_limit_bytes>0?'<p>Outbound queue: '+esc(formatBytes(s.queued_bytes))+' of '+esc(formatBytes(s.queued_limit_bytes))+'.</p>':'')+'</section>'
 }
+function contactImportPanel(c){
+ const rows=c.contactPreview, error='<p class="form-err" role="alert"></p>';
+ if(!rows)return '<form id="mail-contact-preview"><h3>Import contacts</h3>'+
+  '<p>UTF-8 CSV with name,email headers. Up to 100 contacts and 64 KiB. No emails will be sent.</p>'+
+  '<div class="mail-inline"><label>Contact CSV<input type="file" name="csv" accept=".csv,text/csv" required></label>'+
+  '<button class="button plain small">Preview CSV</button></div>'+error+
+  (c.importNote?'<p class="mail-notice" role="status">'+esc(c.importNote)+'</p>':'')+'</form>';
+ const count=rows.filter(r=>r.status==='ready').length;
+ const labels={ready:'Ready',invalid:'Invalid',duplicate:'Duplicate',limit:'Project limit'};
+ return '<form id="mail-contact-import"><h3>Review contacts</h3>'+
+  '<p role="status">'+count+' of '+rows.length+' ready. Only new contacts will be added.</p>'+
+  '<ol class="mail-records">'+rows.map((r,i)=>'<li><div><strong>'+esc(r.name||'Row '+(i+1))+'</strong><p>'+esc(r.email||'')+'</p></div><strong>'+labels[r.status]+'</strong></li>').join('')+'</ol>'+
+  '<div class="mail-inline">'+(count?'<button class="button primary small">Confirm import ('+count+')</button>':'')+
+  mbtn('cancel-import','Cancel')+'</div>'+error+'</form>'
+}
+async function previewContacts(f,file,c){
+ if(!file||!file.size||file.size>65536)throw new Error('Choose a nonempty CSV up to 64 KiB.');
+ const bytes=await file.arrayBuffer();
+ let text;
+ try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes)}
+ catch{throw new Error('Save the CSV as UTF-8 and try again.')}
+ if(!liveMail(c)||!f.isConnected)return;
+ const result=await api(mailPath('/tools/contacts/preview'),{method:'POST',body:{text}});
+ if(!liveMail(c)||!f.isConnected)return;
+ c.contactPreview=result.rows;c.importNote='';paint()
+}
+async function importContacts(c){
+ if(c.importing||!c.contactPreview)return;
+ const contacts=c.contactPreview.filter(r=>r.status==='ready').map(({name,email})=>({name,email}));
+ if(!contacts.length)return;
+ c.importing=true;
+ try{
+  const result=await api(mailPath('/tools/contacts/import'),{method:'POST',body:{contacts,confirm:true}});
+  if(!liveMail(c))return;
+  const count=status=>result.rows.filter(r=>r.status===status).length;
+  c.importNote='Added '+count('added')+' of '+contacts.length+' confirmed contacts. Duplicates: '+count('duplicate')+'. Project limit: '+count('limit')+'. Invalid: '+count('invalid')+'.';
+  c.contactPreview=null;c.contactQuery='';await refreshMail()
+ }catch(e){
+  if(!liveMail(c)||fail(e))return;
+  c.contactPreview=null;c.importNote='Import could not be confirmed. Refresh and preview again before retrying.';paint()
+ }finally{c.importing=false}
+}
 function mailToolsPage(){
  const c=mail,k=Object.hasOwn(toolTitles,c.tab)?c.tab:'contacts',list=c.tools[k],editing=c.toolEdit||{};
  const current=Array.isArray(list)?list.find(x=>String(x.id||x.address)===String(editing[k]||'')):null;
@@ -107,7 +149,7 @@ function mailToolsPage(){
   editor='<form id="mail-tool-edit" class="mail-form mail-tool-edit" data-kind="'+k+'" data-key="'+esc(current?.id||current?.address||'')+'"><h3>'+(current?'Edit ':'Add ')+toolOne[k]+'</h3>'+fields+'<div class="mail-inline"><button class="button primary small">Save '+toolOne[k]+'</button>'+(current?mbtn('cancel-tool','Cancel edit'):'')+'</div><p class="form-err" role="alert"></p></form>'
  }
  const rows=Array.isArray(list)?list.map(x=>{const key=esc(x.id||x.address);return '<li><div><strong>'+esc(x.name||x.address)+'</strong><p>'+esc(k==='contacts'?x.email:k==='templates'?x.subject:k==='signatures'?x.text:'Project mail label')+'</p></div><div class="mail-inline"><button type="button" class="button plain small" data-tool-edit="'+key+'" aria-label="Edit '+esc(x.name||x.address)+'">Edit</button><button type="button" class="button plain small" data-tool-delete="'+key+'" aria-label="Remove '+esc(x.name||x.address)+'">Remove</button></div></li>'}).join(''):'';
- return '<main id="main" class="setup mail-settings"><div class="kicker">PROJECT MAIL</div><h1>Mail tools</h1><p>Your address book, reusable writing, and labels stay in this project.</p><nav class="mail-tabs" aria-label="Organizer sections">'+Object.entries(toolTitles).map(([key,title])=>'<button type="button" '+(key===k?'aria-current="page"':'')+' data-tool-tab="'+key+'">'+title+'</button>').join('')+'</nav><section class="setup-card mail-tool-card"><h2>'+toolTitles[k]+'</h2>'+(Array.isArray(list)?(k==='contacts'?'<form id="mail-contact-search" class="mail-inline"><label>Find contact<input type="search" name="q" maxlength="120" value="'+esc(c.contactQuery||'')+'"></label><button class="button plain small">Find</button><p class="form-err" role="alert"></p></form>':'')+(rows?'<ul class="mail-records">'+rows+'</ul>':'<p class="mail-tool-empty">'+(k==='signatures'&&!c.boxes.length?'Add a mailbox in Mail settings before setting a signature.':'No '+toolTitles[k].toLowerCase()+(k==='contacts'&&c.contactQuery?' match this search.':' yet.'))+'</p>')+editor:'<p role="status">'+(c.busy?'Loading…':'This server did not return '+toolTitles[k].toLowerCase()+'.')+'</p>'+(!c.busy?mbtn('refresh','Retry') :''))+'</section></main>'
+ return '<main id="main" class="setup mail-settings"><div class="kicker">PROJECT MAIL</div><h1>Mail tools</h1><p>Your address book, reusable writing, and labels stay in this project.</p><nav class="mail-tabs" aria-label="Organizer sections">'+Object.entries(toolTitles).map(([key,title])=>'<button type="button" '+(key===k?'aria-current="page"':'')+' data-tool-tab="'+key+'">'+title+'</button>').join('')+'</nav><section class="setup-card mail-tool-card"><h2>'+toolTitles[k]+'</h2>'+(Array.isArray(list)?(k==='contacts'?contactImportPanel(c)+'<form id="mail-contact-search" class="mail-inline"><label>Find contact<input type="search" name="q" maxlength="120" value="'+esc(c.contactQuery||'')+'"></label><button class="button plain small">Find</button><p class="form-err" role="alert"></p></form>':'')+(rows?'<ul class="mail-records">'+rows+'</ul>':'<p class="mail-tool-empty">'+(k==='signatures'&&!c.boxes.length?'Add a mailbox in Mail settings before setting a signature.':'No '+toolTitles[k].toLowerCase()+(k==='contacts'&&c.contactQuery?' match this search.':' yet.'))+'</p>')+editor:'<p role="status">'+(c.busy?'Loading…':'This server did not return '+toolTitles[k].toLowerCase()+'.')+'</p>'+(!c.busy?mbtn('refresh','Retry') :''))+'</section></main>'
 }
 async function saveToolForm(f,fd,c){
  const kind=f.dataset.kind,key=f.dataset.key;if(!Object.hasOwn(toolTitles,kind))return;
@@ -241,6 +283,8 @@ async function saveMailForm(f,submitter){const c=mail,b=epoch,id=c?.detail?.id,f
   if(!liveMail(c))return;
   if(f.id.startsWith('mail-aws-check-')){const domain=f.dataset.domain,res=await api(mailPath('/domains/'+enc(domain)+'/aws-readiness'),{method:'POST',body:{}});if(!liveMail(c))return;c.awsChecks||={};c.awsChecks[domain]=res.aws;paint();return}
   if(f.id.startsWith('mail-domain-check-')){const domain=f.dataset.domain,v=String(fd.get('dkim_selector')||'').trim(),res=await api(mailPath('/domains/'+enc(domain)+'/check'),{method:'POST',body:v?{dkim_selector:v}:{}});if(!liveMail(c))return;c.dnsChecks||={};c.dnsChecks[domain]=res;await refreshMail();return}
+  if(f.id==='mail-contact-preview'){await previewContacts(f,fd.get('csv'),c);return}
+  if(f.id==='mail-contact-import'){await importContacts(c);return}
   if(f.id==='mail-tool-edit'){await saveToolForm(f,fd,c);return}
   if(f.id==='mail-bulk'){await applyBulk(c,String(fd.get('action')||''));return}
   if(f.id==='mail-contact-search'){const q=String(fd.get('q')||'').trim(),n=++c.settingsRun,r=await api(mailPath('/tools/contacts?q='+enc(q)));if(liveMail(c)&&n===c.settingsRun){c.contactQuery=q;c.tools.contacts=r.contacts;c.toolEdit={};paint()}return}
@@ -264,6 +308,7 @@ async function saveMailForm(f,submitter){const c=mail,b=epoch,id=c?.detail?.id,f
 }
 async function mailAction(el){const c=mail;if(!liveMail(c)||el.disabled)return;const act=el.dataset.mailAct,m=c.detail;if(act==='copy-dns'){try{await navigator.clipboard.writeText(el.dataset.copyText||'');notify('Copied to clipboard.')}catch{notify('Copy failed. Select the text and copy it manually.')}return}el.disabled=true;const id=m?.id;
  try{
+ if(act==='cancel-import'){if(!c.importing){c.contactPreview=null;paint()}return}
  if(el.dataset.toolTab){c.tab=el.dataset.toolTab;c.toolEdit={};paint();return}
  if(el.dataset.toolEdit){c.toolEdit={[c.tab||'contacts']:el.dataset.toolEdit};paint();document.querySelector('#mail-tool-edit input:not([disabled]),#mail-tool-edit textarea')?.focus();return}
  if(el.dataset.toolDelete){await deleteTool(c,el.dataset.toolDelete);return}
