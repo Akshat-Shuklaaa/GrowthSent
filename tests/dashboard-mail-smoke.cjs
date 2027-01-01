@@ -5,14 +5,14 @@ const {webcrypto}=require('node:crypto');
 const origin=process.env.GROWTHSENT_TEST_ORIGIN,dataDir=process.env.GROWTHSENT_TEST_DATA;
 if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)||!dataDir) throw new Error('Use tests/run-dashboard-ui.py with an isolated local fixture');
 const hard=process.env.GROWTHSENT_BASELINE_UI!=='1',tag={classList:{add(){},remove(){},toggle(){}},addEventListener(){},setAttribute(){},focus(){},close(){}};
-let html='',cookie='',notices=[];const changed=[];
+let html='',cookie='',notices=[],folderOverride=null;const changed=[];
 // Like a browser, each paint makes a new page checkbox with indeterminate off. Only dashboard code can turn it on.
 let pageBox=null,pageBoxFocused=null;
 const newPageBox=v=>{const input=v.match(/<input type="checkbox" id="mail-select-page"[^>]*>/)?.[0];return input?{checked:/ checked[ >]/.test(input),indeterminate:false,focus(){pageBoxFocused=this}}:null};
 const root={...tag,set innerHTML(v){html=v;pageBox=newPageBox(v)},get innerHTML(){return html},querySelector(){return null}};
 const document={...tag,title:'',addEventListener:(type,fn)=>{if(type==='change')changed.push(fn)},querySelector:k=>k==='#root'?root:k==='#toast'?{...tag,set textContent(v){notices.push(v)}}:tag,querySelectorAll:()=>[],getElementById:id=>id==='mail-select-page'?pageBox:null};
 const location={origin,hash:'#home'},history={replaceState(a,b,h){location.hash=h}};
-async function via(p,o={}){const r=await fetch(origin+p,{...o,headers:{...o.headers,origin,connection:'close',...(cookie?{cookie}:{})}});const set=r.headers.get('set-cookie');if(set)cookie=set.split(';')[0];return r}
+async function via(p,o={}){if(folderOverride&&p.endsWith('/mail/folders'))return folderOverride();const r=await fetch(origin+p,{...o,headers:{...o.headers,origin,connection:'close',...(cookie?{cookie}:{})}});const set=r.headers.get('set-cookie');if(set)cookie=set.split(';')[0];return r}
 const sandbox={document,URL,URLSearchParams,location,history,window:tag,console,setTimeout,clearTimeout,crypto:webcrypto,confirm:()=>true,matchMedia:()=>({matches:false}),FormData:class{constructor(f){this.data=f.values}get(n){return this.data[n]??null}},fetch:via};
 sandbox.TextDecoder=TextDecoder;
 const run=src=>vm.runInContext(src,ctx),ctx=vm.createContext(sandbox);
@@ -22,10 +22,17 @@ async function save(f,value){sandbox.f=f;await run(f.id.startsWith('mail-')||f.i
 async function nav(h){location.hash=h;await run('navigate()')}
 async function act(k,extra={}){sandbox.button={...tag,isConnected:true,dataset:{mailAct:k,...extra}};await run('mailAction(button)')}
 function python(...args){const proc=spawnSync(process.env.GROWTHSENT_TEST_PYTHON||'python',args,{encoding:'utf8'});assert.equal(proc.status,0,proc.stderr)}
+function navItem(k){const re=new RegExp('<a [^>]*href="#project/[^"]*/mail/'+k+'"[^>]*>([\\s\\S]*?)</a>');const m=html.match(re);assert.ok(m,'Missing nav link for '+k);return m[1]}
+function assertCount(k,total,unread){const seg=navItem(k);const word=total===1?'message':'messages';const label=run('mailFolders.'+k)+': '+total+' '+word+' ('+unread+' unread)';assert.match(seg,new RegExp('<span class="count" aria-label="'+label.replace(/[()]/g,'\\$&')+'" title="'+label.replace(/[()]/g,'\\$&')+'">'+total+'</span>'),seg)}
+function assertNoBadge(k){const seg=navItem(k);assert.doesNotMatch(seg,/class="count/);assert.doesNotMatch(seg,/—/)}
+function assertUnavailable(k){const seg=navItem(k);assert.match(seg,/<span class="count count-unavailable" aria-label="Count unavailable" title="Folder counts unavailable">—<\/span>/,seg);assert.doesNotMatch(seg,/<span class="count"[^>]*>0<\/span>/,seg)}
 await nav('#projects');await save(form('login',{email:'mail-ui@example.test',password:'Synthetic-only mail UI fixture'}));await nav('#projects');
 await save(form('project-form',{name:'Mail UI test',origin:''}));const first=location.hash.split('/')[1],url='#project/'+first+'/mail/',server='/api/workspace/projects/'+first+'/mail';
 await nav('#projects');assert.match(html,/Open Support Desk/);assert.match(html,/Open Mail/);assert.doesNotMatch(html,/<aside/);
-await nav(url+'inbox');assert.match(html,/Nothing in Inbox yet/);assert.match(html,/Set up a mailbox/);await nav(url+'settings');
+await nav(url+'inbox');assert.match(html,/Nothing in Inbox yet/);assert.match(html,/Set up a mailbox/);
+for(const k of ['inbox','sent','drafts','archive','spam','trash'])assertCount(k,0,0);
+for(const k of ['outbox','settings','organize'])assertNoBadge(k);
+await nav(url+'settings');
 if(hard){
  const storage=()=>html.match(/<section class="setup-card mail-storage".*?<\/section>/)?.[0]||'';
  const good={used_bytes:8,limit_bytes:100,queued_bytes:0,queued_limit_bytes:40};
@@ -95,20 +102,45 @@ if(hard){
 const longAddr='very-long-unbroken-sender-local-part@extremely-long-example-domain-name.fixture.test';
 const seed='import smtplib,sys; from email.message import EmailMessage\nwith smtplib.SMTP("127.0.0.1",int(sys.argv[1]),local_hostname="ui.test") as s:\n m2=EmailMessage(); m2["From"]=sys.argv[2]; m2["To"]="bugs@studio.test"; m2["Subject"]="Long sender note"; m2.set_content("Second sender body."); s.send_message(m2)\n m=EmailMessage(); m["From"]="guest@fixture.test"; m["To"]="bugs@studio.test"; m["Subject"]="Synthetic customer note"; m.set_content("Synthetic request for support."); m.add_attachment(b"fixture bytes",maintype="application",subtype="octet-stream",filename="receipt.txt"); s.send_message(m)';
 python('-c',seed,process.env.GROWTHSENT_TEST_SMTP,longAddr);
-await nav(url+'inbox');await save(form('mail-search',{q:'Long sender'}));const longMid=run('mail.rows[0].id');await act('',{mailId:longMid});assert.match(html,/class="author mail-author"/);assert.match(html,new RegExp(longAddr.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+await nav(url+'inbox');assertCount('inbox',2,2);await save(form('mail-search',{q:'Long sender'}));const longMid=run('mail.rows[0].id');await act('',{mailId:longMid});assert.match(html,/class="author mail-author"/);assert.match(html,new RegExp(longAddr.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
 sandbox.copied=[];sandbox.navigator={clipboard:{writeText:async t=>{sandbox.copied.push(t)}}};
-await act('copy-sender');assert.deepEqual(sandbox.copied,[longAddr]);await act('read');
+await act('copy-sender');assert.deepEqual(sandbox.copied,[longAddr]);await act('read');assertCount('inbox',2,1);
 await save(form('mail-search',{q:'customer'}));const mid=run('mail.rows[0].id');await act('',{mailId:mid});assert.match(html,/SENDER UNVERIFIED/);assert.match(html,/data-mail-act="copy-sender"/);assert.match(html,/Copy address/);await act('copy-sender');assert.deepEqual(sandbox.copied,[longAddr,'guest@fixture.test']);assert.match(notices.at(-1),/Sender address copied to clipboard/);sandbox.navigator={clipboard:{writeText:async()=>{throw new Error('denied')}}};await act('copy-sender');assert.match(notices.at(-1),/Copy failed\. Select the text and copy it manually\./);
-const mailCss=await (await via('/mail.css')).text();assert.match(mailCss,/\.mail-author\{min-width:0\}/);assert.match(mailCss,/\.mail-author>span:not\(\.avatar\)\{[^}]*overflow-wrap:anywhere/);assert.match(mailCss,/@media\(max-width:760px\)\{[\s\S]*\.mail-author\{flex-wrap:wrap\}/);assert.match(mailCss,/\.mail-copy-sender\{[^}]*max-width:100%/);
+const mailCss=await (await via('/mail.css')).text();assert.match(mailCss,/\.mail-author\{min-width:0\}/);assert.match(mailCss,/\.mail-author>span:not\(\.avatar\)\{[^}]*overflow-wrap:anywhere/);assert.match(mailCss,/@media\(max-width:760px\)\{[\s\S]*\.mail-author\{flex-wrap:wrap\}/);assert.match(mailCss,/\.mail-copy-sender\{[^}]*max-width:100%/);assert.match(mailCss,/\.navlink \.count-unavailable\{[^}]*border:1px dashed var\(--line\)/);
 assert.match(html,/Synthetic request for support/);assert.match(html,/receipt.txt/);assert.equal(await (await via(server+'/messages/'+mid+'/attachments/0')).text(),'fixture bytes');
-await act('flag');assert.match(html,/>Unstar</);await act('read');assert.match(html,/Mark unread/);
+await act('flag');assert.match(html,/>Unstar</);assertCount('inbox',2,1);await act('read');assert.match(html,/Mark unread/);assertCount('inbox',2,0);
 await save(form('mail-ticket',{space:'bugs'}));await nav(location.hash);if(hard){assert.match(run('reader()'),/Internal note/);await save(form('reply',{body:'Investigating locally'}));assert.match(run('reader()'),/Investigating locally/);assert.doesNotMatch(run('reader()'),/Send reply/);assert.equal((await (await via(server+'/outbox')).json()).deliveries.length,0)}
-await nav(url+'inbox');await act('',{mailId:mid});await act('move');await nav(url+'archive');await act('',{mailId:mid});await act('trash');await nav(url+'trash');await act('',{mailId:mid});await act('restore');await nav(url+'inbox');assert.equal(run('mail.rows[0].id'),mid);assert.match(html,/Unread only/);assert.match(html,/Starred only/);await save(form('mail-search',{starred:'on'}));assert.equal(run('mail.rows.length'),1);await save(form('mail-search',{unread:'on'}));assert.equal(run('mail.rows.length'),0);await save(form('mail-search',{}));assert.equal(run('mail.rows[0].id'),mid);
+await nav(url+'inbox');await act('',{mailId:mid});await act('move');assertCount('inbox',1,0);assertCount('archive',1,0);await nav(url+'archive');await act('',{mailId:mid});await act('trash');assertCount('archive',0,0);assertCount('trash',1,0);await nav(url+'trash');await act('',{mailId:mid});await act('restore');assertCount('trash',0,0);assertCount('inbox',2,0);await nav(url+'inbox');assert.equal(run('mail.rows[0].id'),mid);assert.match(html,/Unread only/);assert.match(html,/Starred only/);await save(form('mail-search',{starred:'on'}));assert.equal(run('mail.rows.length'),1);await save(form('mail-search',{unread:'on'}));assert.equal(run('mail.rows.length'),0);await save(form('mail-search',{}));assert.equal(run('mail.rows[0].id'),mid);
 const composeValues={from_address:'owner@studio.test',to:'guest@fixture.test',subject:'Draft subject',body:'Draft text'};
-await save(form('mail-compose',composeValues,{dataset:{mode:'new'}}),'draft');await nav(url+'drafts');const draft=run('mail.rows[0].id');await act('',{mailId:draft});assert.match(html,/Draft subject/);
-const source=run('mail.detail');await save(form('mail-compose',{...composeValues,body:'Updated draft'},{_original:source,dataset:{mode:'edit'}}),'draft');await act('',{mailId:draft});assert.match(html,/Updated draft/);await act('send-draft');await nav(url+'outbox');assert.equal(run('mail.rows.length'),1);await act('',{mailId:run('mail.rows[0].id')});assert.match(html,/Queued/);await act('cancel-send');assert.match(html,/Cancelled/);
-await nav(url+'inbox');const direct=form('mail-compose',{...composeValues,subject:'Capture me'},{dataset:{mode:'new'}});await save(direct,'send');await nav(url+'outbox');assert.equal(run('mail.rows.length'),2);
-python('-m','growthsent_workspace.mail_outbound','--data-dir',dataDir,'--limit','10');await act('refresh');assert.match(html,/Accepted locally/);await nav(url+'sent');assert.match(html,/Capture me/);
+await save(form('mail-compose',composeValues,{dataset:{mode:'new'}}),'draft');await nav(url+'drafts');assertCount('drafts',1,0);const draft=run('mail.rows[0].id');await act('',{mailId:draft});assert.match(html,/Draft subject/);
+const source=run('mail.detail');await save(form('mail-compose',{...composeValues,body:'Updated draft'},{_original:source,dataset:{mode:'edit'}}),'draft');assertCount('drafts',1,0);await act('',{mailId:draft});assert.match(html,/Updated draft/);await act('send-draft');await nav(url+'outbox');assert.equal(run('mail.rows.length'),1);assertCount('sent',0,0);assertNoBadge('outbox');await act('',{mailId:run('mail.rows[0].id')});assert.match(html,/Queued/);await act('cancel-send');assert.match(html,/Cancelled/);
+await nav(url+'inbox');const direct=form('mail-compose',{...composeValues,subject:'Capture me'},{dataset:{mode:'new'}});await save(direct,'send');await nav(url+'outbox');assert.equal(run('mail.rows.length'),2);assertCount('sent',0,0);assertNoBadge('outbox');
+python('-m','growthsent_workspace.mail_outbound','--data-dir',dataDir,'--limit','10');await act('refresh');assert.match(html,/Accepted locally/);assertCount('sent',1,0);await nav(url+'sent');assert.match(html,/Capture me/);
+// Unavailable states: HTTP 503, malformed payload (missing key / negative / non-integer), and failed post-mutation refresh.
+const jsonResp=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
+folderOverride=async()=>jsonResp(503,{detail:'Mail storage is unavailable'});
+await act('refresh');
+for(const k of ['inbox','sent','drafts','archive','spam','trash'])assertUnavailable(k);
+for(const k of ['outbox','settings','organize'])assertNoBadge(k);
+folderOverride=async()=>jsonResp(200,{scope:'project',folders:{inbox:{total:0,unread:0}}});
+await act('refresh');
+for(const k of ['inbox','sent','drafts','archive','spam','trash'])assertUnavailable(k);
+folderOverride=async()=>jsonResp(200,{scope:'project',folders:{inbox:{total:-1,unread:0},sent:{total:0,unread:0},drafts:{total:0,unread:0},archive:{total:0,unread:0},spam:{total:0,unread:0},trash:{total:0,unread:0}}});
+await act('refresh');
+for(const k of ['inbox','sent','drafts','archive','spam','trash'])assertUnavailable(k);
+folderOverride=async()=>jsonResp(200,{scope:'project',folders:{inbox:{total:1.5,unread:0},sent:{total:0,unread:0},drafts:{total:0,unread:0},archive:{total:0,unread:0},spam:{total:0,unread:0},trash:{total:0,unread:0}}});
+await act('refresh');
+for(const k of ['inbox','sent','drafts','archive','spam','trash'])assertUnavailable(k);
+// Recover valid counts, then fail /folders on a post-mutation refresh so stale counts are cleared.
+folderOverride=null;
+await nav(url+'inbox');assertCount('inbox',2,0);
+await act('',{mailId:mid});
+folderOverride=async()=>jsonResp(503,{detail:'Mail storage is unavailable'});
+await act('read');
+for(const k of ['inbox','sent','drafts','archive','spam','trash'])assertUnavailable(k);
+folderOverride=null;
+await act('refresh');assertCount('inbox',2,1);
+await act('',{mailId:mid});await act('read');assertCount('inbox',2,0);
 if(process.env.GROWTHSENT_TEST_PRO_MAIL==='1'){
  const check=async(f,intent)=>{await save(f,intent);assert.equal(f.error.textContent,'')};
  const own='owner@studio.test',alias='bugs@studio.test',external='guest@fixture.test';
